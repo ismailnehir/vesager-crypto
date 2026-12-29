@@ -63,6 +63,36 @@ export function base64UrlToBytes(b64url: string): Uint8Array {
   return bytes;
 }
 
+// ---------- Format version ----------
+//
+// Stored values carry the version they were produced with: "v2.<base64url>". A value without a prefix is v1. The dot is
+// not part of the base64url alphabet, so the two cannot be confused. When a method changes, a new version is added here
+// and the old one stays readable for as long as such notes can exist.
+//
+//   v1  no prefix
+//   v2  same methods and parameters; the version is authenticated together with the ciphertext (AES-GCM AAD)
+//
+// The password salt has its own prefix because the password is processed before the ciphertext is available.
+
+type FormatVersion = 1 | 2;
+
+const V2_PREFIX = "v2.";
+const V2_ASSOCIATED_DATA = utf8("vesager-note:v2");
+
+/** The value was produced by a newer version of this module. */
+export class UnsupportedVersionError extends Error {
+  constructor() {
+    super("Unsupported note format version");
+    this.name = "UnsupportedVersionError";
+  }
+}
+
+function readVersioned(value: string): { version: FormatVersion; bytes: Uint8Array } {
+  if (value.startsWith(V2_PREFIX)) return { version: 2, bytes: base64UrlToBytes(value.slice(V2_PREFIX.length)) };
+  if (value.includes(".")) throw new UnsupportedVersionError();
+  return { version: 1, bytes: base64UrlToBytes(value) };
+}
+
 // ---------- Fragment key (the part that lives after # in the URL) ----------
 
 /** Generates a fresh random 256-bit key. This becomes the URL fragment. */
@@ -78,6 +108,12 @@ export const fragmentKeyFromString = base64UrlToBytes;
 export function generatePasswordSalt(): Uint8Array {
   return crypto.getRandomValues(new Uint8Array(PBKDF2_SALT_LENGTH_BYTES));
 }
+
+/** Salt as it is stored with the note. */
+export const passwordSaltToString = (salt: Uint8Array): string => V2_PREFIX + bytesToBase64Url(salt);
+
+/** Reads a stored salt. Throws UnsupportedVersionError if this module cannot process the password of the note. */
+export const passwordSaltFromString = (value: string): Uint8Array => readVersioned(value).bytes;
 
 export interface PasswordKeyMaterial {
   /** Stays in the browser. Feeds into the final AES key. Never sent to the server. */
@@ -161,7 +197,7 @@ function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
 // ---------- Public encrypt / decrypt API ----------
 
 export interface EncryptedPayload {
-  ciphertext: string; // base64url, includes GCM auth tag
+  ciphertext: string; // version prefix + base64url, includes GCM auth tag
   iv: string; // base64url
 }
 
@@ -177,11 +213,15 @@ export async function sealNote(
   const aesKey = await deriveAesKey(fragmentKeyBytes, encryptionContribution);
 
   const iv = crypto.getRandomValues(new Uint8Array(GCM_IV_LENGTH_BYTES));
-  const ciphertextBuffer = await crypto.subtle.encrypt({ name: "AES-GCM", iv: bs(iv) }, aesKey, bs(utf8(plaintext)));
+  const ciphertextBuffer = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv: bs(iv), additionalData: bs(V2_ASSOCIATED_DATA) },
+    aesKey,
+    bs(utf8(plaintext))
+  );
 
   return {
     payload: {
-      ciphertext: bytesToBase64Url(new Uint8Array(ciphertextBuffer)),
+      ciphertext: V2_PREFIX + bytesToBase64Url(new Uint8Array(ciphertextBuffer)),
       iv: bytesToBase64Url(iv),
     },
     fragmentKey: fragmentKeyBytes,
@@ -189,7 +229,8 @@ export async function sealNote(
 }
 
 /**
- * Decrypts a note. Throws if the key combination is wrong (GCM auth tag check fails).
+ * Decrypts a note of any known format version. Throws if the key combination is wrong or the data was changed
+ * (GCM auth tag check fails).
  * The server-side `serverVerifier` check should already have gated access before this is
  * ever called; this function is purely the local decryption step.
  */
@@ -198,11 +239,13 @@ export async function openNote(
   fragmentKeyBytes: Uint8Array,
   encryptionContribution: Uint8Array | null = null
 ): Promise<string> {
+  const { version, bytes } = readVersioned(payload.ciphertext);
   const aesKey = await deriveAesKey(fragmentKeyBytes, encryptionContribution);
+  const iv = bs(base64UrlToBytes(payload.iv));
   const plaintextBuffer = await crypto.subtle.decrypt(
-    { name: "AES-GCM", iv: bs(base64UrlToBytes(payload.iv)) },
+    version === 1 ? { name: "AES-GCM", iv } : { name: "AES-GCM", iv, additionalData: bs(V2_ASSOCIATED_DATA) },
     aesKey,
-    bs(base64UrlToBytes(payload.ciphertext))
+    bs(bytes)
   );
   return new TextDecoder().decode(plaintextBuffer);
 }

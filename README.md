@@ -34,6 +34,19 @@ fragment key || encryptionContribution
 
 Each note uses a new random 96-bit IV. The HKDF salt is empty; the input already has high entropy.
 
+### Format version
+
+The stored ciphertext and password salt start with the version they were produced with.
+
+| Version | Prefix | Difference |
+|---|---|---|
+| v1 | none | Notes created before the version was recorded. They can still be opened |
+| v2 | `v2.` | Same methods and parameters. The version is authenticated with the ciphertext (AES-GCM additional data, `vesager-note:v2`), so changing or removing the prefix makes decryption fail |
+
+The salt has its own prefix because the password is processed before the ciphertext is requested from the server. For a version it does not know, the module throws `UnsupportedVersionError`.
+
+The `vesager-v1` part of the HKDF labels names the key derivation, not the note format.
+
 ## What the server sees
 
 | Data | Sent to the server |
@@ -90,6 +103,8 @@ const { encryptionContribution, serverVerifier } = await derivePasswordKeyMateri
 const { payload, fragmentKey } = await sealNote("Hello", encryptionContribution);
 const text = await openNote(payload, fragmentKey, encryptionContribution);
 ```
+
+Store the salt with `passwordSaltToString` and read it back with `passwordSaltFromString`.
 
 `openNote` throws if the key or the password is wrong, or if the data was changed.
 
