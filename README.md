@@ -68,7 +68,7 @@ The `vesager-v1` part of the HKDF labels names the key derivation, not the note 
 **Not protected against**
 
 - Someone who sees the full link of a note that has no password. The link contains the key, so the note is as safe as the channel used to send it. Send the password through a different channel.
-- Someone who has both the link and a copy of the database. They can guess the password offline without the attempt limit. PBKDF2 slows this down but does not make a weak password safe.
+- Someone who has both the link and a copy of the database. If the note has no password, they can decrypt it. If it has one, they can guess it offline without the attempt limit; PBKDF2 slows this down but does not make a weak password safe. Vesager's database backups are kept for seven days, so the ciphertext of a deleted note can remain in a backup for up to that long.
 - Malicious software or browser extensions on the sender's or the recipient's device.
 - A server that delivers altered code. The page is loaded from vesager.com on each visit, so its users also rely on the site serving the published code.
 - A recipient who copies the note after opening it.
